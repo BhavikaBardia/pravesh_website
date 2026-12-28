@@ -105,18 +105,14 @@
 
       chapters.forEach((chapter, index) => {
         const distance = index - frame;
-        const opacity = Math.max(0, 1 - Math.abs(distance));
-        const inView = opacity > 0;
+        const inView = Math.abs(distance) < 1;
         const active = index === activeIndex;
         const photo = chapterPhotos[index];
         chapter.classList.toggle('current', active);
-        chapter.classList.toggle('in-view', inView);
         chapter.inert = !active;
         photo.classList.toggle('current', active);
         photo.classList.toggle('in-view', inView);
         if (!inView) return;
-        chapter.style.setProperty('--chapter-offset', distance);
-        chapter.style.setProperty('--chapter-opacity', opacity);
         photo.style.setProperty('--photo-clip', Math.max(0, distance) * 100 + '%');
         photo.style.setProperty('--photo-offset', distance * 3 + '%');
       });
@@ -144,44 +140,49 @@
     configureChapters();
   }
 
-  let revealObserver;
   function setupReveal() {
     if (!('IntersectionObserver' in window)) return;
     document.body.dataset.motion = '';
-    revealObserver = new IntersectionObserver(entries => {
+    const revealObserver = new IntersectionObserver(entries => {
       entries.forEach(entry => {
         if (!entry.isIntersecting) return;
         entry.target.classList.add('visible');
         revealObserver.unobserve(entry.target);
       });
-    }, { threshold: .08 });
-    document.querySelectorAll('[data-reveal], main :is(h2, h3):not(.hero *)')
-      .forEach(node => revealObserver.observe(node));
+    }, { rootMargin: '0px 0px -16px 0px' });
+    const targets = document.querySelectorAll(
+      '[data-reveal], :is(main, .site-footer) :is(h1, h2, h3, h4, h5, h6):not(.hero *)'
+    );
+    targets.forEach(node => {
+      node.toggleAttribute('data-reveal', true);
+      revealObserver.observe(node);
+    });
   }
 
   function setupSlideshow() {
     if (!hero) return;
     const slides = [...hero.querySelectorAll('.slide')];
     const pagers = [...hero.querySelectorAll('.pager')];
-    const pause = hero.querySelector('[data-pause]');
     const count = hero.querySelector('.slide-count');
     const announcement = hero.querySelector('.announcement');
     const number = value => String(value).padStart(2, '0');
     let index = 0;
-    let paused = motion.matches;
+    let manuallySelected = false;
     let hovered = false;
     let focused = false;
     let visible = true;
     let introVisible = false;
+    let swipeStart = null;
     let timer;
 
     function schedule() {
       clearTimeout(timer);
-      if (paused || hovered || focused || document.hidden || !visible || introVisible) return;
+      if (manuallySelected || motion.matches || hovered || focused || document.hidden || !visible || introVisible || swipeStart) return;
       timer = setTimeout(() => show(index + 1), 6900);
     }
 
-    function show(next, announce = false) {
+    function show(next, manual = false) {
+      if (manual) manuallySelected = true;
       index = (next + slides.length) % slides.length;
       slides.forEach((slide, i) => {
         const active = i === index;
@@ -191,20 +192,31 @@
         pagers[i].setAttribute('aria-pressed', String(active));
       });
       count.textContent = number(index + 1) + ' / ' + number(slides.length);
-      if (announce) announcement.textContent = 'Slide ' + (index + 1) + ' of ' + slides.length + '. ' + slides[index].dataset.title;
-      schedule();
-    }
-
-    function updatePause() {
-      pause.toggleAttribute('data-paused', paused);
-      pause.setAttribute('aria-label', paused ? 'Play slideshow' : 'Pause slideshow');
+      if (manual) announcement.textContent = 'Slide ' + (index + 1) + ' of ' + slides.length + '. ' + slides[index].dataset.title;
       schedule();
     }
 
     pagers.forEach((button, i) => button.addEventListener('click', () => show(i, true)));
-    pause.addEventListener('click', () => {
-      paused = !paused;
-      updatePause();
+    hero.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'touch' || !event.isPrimary || event.target.closest('a, button')) return;
+      swipeStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      schedule();
+    });
+    hero.addEventListener('pointerup', event => {
+      if (event.pointerId !== swipeStart?.id) return;
+      const dx = event.clientX - swipeStart.x;
+      const dy = event.clientY - swipeStart.y;
+      swipeStart = null;
+      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        show(index + (dx < 0 ? 1 : -1), true);
+      } else {
+        schedule();
+      }
+    });
+    hero.addEventListener('pointercancel', event => {
+      if (event.pointerId !== swipeStart?.id) return;
+      swipeStart = null;
+      schedule();
     });
     hero.addEventListener('focusin', () => { focused = true; schedule(); });
     hero.addEventListener('focusout', event => {
@@ -227,10 +239,7 @@
       hero.toggleAttribute('data-text-motion', !introVisible);
       schedule();
     });
-    motion.addEventListener('change', event => {
-      paused = event.matches;
-      updatePause();
-    });
+    motion.addEventListener('change', schedule);
     if ('IntersectionObserver' in window) {
       new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting;
@@ -238,7 +247,7 @@
       }, { threshold: .2 }).observe(hero);
     }
     hero.setAttribute('data-text-motion', '');
-    updatePause();
+    schedule();
   }
 
   function setupMarquee() {
@@ -418,12 +427,9 @@
     if (!intro) return;
     const video = intro.querySelector('video');
     const skip = intro.querySelector('button');
-    const replay = document.querySelector('.replay');
     const page = document.querySelector('.site-content');
     let open = false;
     let playerTimeout;
-    let hideTimeout;
-    let focusTarget;
 
     function end() {
       if (!open) return;
@@ -431,24 +437,17 @@
       open = false;
       video.pause();
       page.inert = false;
-      if (focusTarget) focusTarget.focus({ preventScroll: true });
-      else if (intro.contains(document.activeElement)) document.activeElement.blur();
+      if (intro.contains(document.activeElement)) document.activeElement.blur();
       intro.classList.add('exiting');
-      hideTimeout = setTimeout(() => { intro.hidden = true; }, 270);
+      setTimeout(() => { intro.hidden = true; }, 270);
       document.dispatchEvent(new CustomEvent('intro-visibility', { detail: false }));
     }
 
-    function start(focusFrom) {
-      if (open || motion.matches) return;
-      clearTimeout(hideTimeout);
+    function start() {
       open = true;
-      focusTarget = focusFrom;
       intro.hidden = false;
-      intro.classList.remove('exiting');
       page.inert = true;
-      if (focusFrom) skip.focus({ preventScroll: true });
-      if (!video.hasAttribute('src')) video.src = video.dataset.src;
-      if (video.readyState > 0) video.currentTime = 0;
+      video.src = video.dataset.src;
       playerTimeout = setTimeout(end, 4000);
       document.dispatchEvent(new CustomEvent('intro-visibility', { detail: true }));
       video.play().catch(end);
@@ -457,13 +456,10 @@
     skip.addEventListener('click', end);
     video.addEventListener('ended', end);
     video.addEventListener('error', end);
-    replay.hidden = motion.matches;
-    replay.addEventListener('click', () => start(replay));
     document.addEventListener('keydown', event => {
       if (open && event.key === 'Escape') end();
     });
     motion.addEventListener('change', event => {
-      replay.hidden = event.matches;
       if (event.matches) end();
     });
     if (!location.hash && !new URLSearchParams(location.search).has('skip-intro') && !motion.matches) {
